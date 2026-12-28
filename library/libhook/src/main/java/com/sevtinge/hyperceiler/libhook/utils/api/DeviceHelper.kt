@@ -259,6 +259,8 @@ object DeviceHelper {
 
                 // 部分功能未适配
                 // VersionInfo(37, 3.0f, 3.3f, SUPPORT_PARTIAL),
+                VersionInfo(36, 4.0f, 4.0f, SUPPORT_PARTIAL),
+                VersionInfo(36, 4.0f, 4.1f, SUPPORT_PARTIAL),
                 VersionInfo(37, 3.0f, 4.0f, SUPPORT_PARTIAL),
                 VersionInfo(37, 3.0f, 4.1f, SUPPORT_PARTIAL),
 
@@ -398,8 +400,17 @@ object DeviceHelper {
             }
         }
 
+        private fun isHyperOS4OrAbove(): Boolean {
+            return hyperOSSDK >= 4.0f ||
+                getSystemVersionIncremental().startsWith("OS4.", ignoreCase = true) ||
+                androidSDK >= 37
+        }
+
         @JvmStatic
         fun isVersionListed(): Boolean {
+            if (isHyperOS4OrAbove()) {
+                return true
+            }
             val currentAndroid = androidSDK
             val currentSmall = getSmallVersion()
 
@@ -420,6 +431,10 @@ object DeviceHelper {
                 if (info.matchesSmallVersion(currentSmall)) {
                     return info.supportStatus
                 }
+            }
+
+            if (isHyperOS4OrAbove()) {
+                return SUPPORT_PARTIAL
             }
 
             return SUPPORT_NOT
