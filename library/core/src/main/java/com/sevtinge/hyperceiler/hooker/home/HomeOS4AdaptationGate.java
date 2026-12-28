@@ -33,6 +33,7 @@ public final class HomeOS4AdaptationGate {
         "prefs_key_home_recent_remove_icon", "prefs_key_home_recent_hide_text",
         "prefs_key_home_recent_hide_card",
         "prefs_key_home_recent_hide_status_bar_in_task_view",
+        "prefs_key_home_recent_show_memory_info",
         "prefs_key_home_recent_clear_action_os4", "prefs_key_task_view_corners",
         "prefs_key_task_view_header_height", "prefs_key_task_view_header_horizontal_offset",
         "prefs_key_home_recent_animation_speed", "prefs_key_home_recent_task_view_height",
