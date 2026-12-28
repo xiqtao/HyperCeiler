@@ -263,9 +263,33 @@ public final class HomeLayoutNativeEndpointOS4 {
         }
     }
 
+    private static final String MEM_INFO_PREF_KEY = "prefs_key_home_recent_show_memory_info";
+    private static final String MEM_INFO_SYSTEM_KEY = "miui_recents_show_mem_info";
+
+    private static void syncRecentsMemoryInfoIfChanged(ContentResolver resolver, Uri uri) {
+        if (resolver == null || uri == null) return;
+        final String seg = uri.getLastPathSegment();
+        if (!MEM_INFO_PREF_KEY.equals(seg) && !"home_recent_show_memory_info".equals(seg)) return;
+        final Thread t = new Thread(() -> {
+            try (final android.database.Cursor cursor = resolver.query(
+                Uri.parse("content://" + PREFS_AUTHORITY + "/boolean/" + MEM_INFO_PREF_KEY + "/0"),
+                null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    final int val = cursor.getInt(0) == 1 ? 1 : 0;
+                    android.provider.Settings.System.putInt(resolver, MEM_INFO_SYSTEM_KEY, val);
+                }
+            } catch (Throwable ignored) {
+                // Keep existing system setting if provider or Settings write is unavailable.
+            }
+        }, "hc-meminfo-sync");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static ContentObserver registerObserver(ContentResolver resolver, long epoch) {
         final ContentObserver observer = new ContentObserver(null) {
             @Override public void onChange(boolean selfChange, Uri uri) {
+                syncRecentsMemoryInfoIfChanged(resolver, uri);
                 if (isLayoutChange(uri)) invalidatePreferences(epoch, false);
             }
         };
