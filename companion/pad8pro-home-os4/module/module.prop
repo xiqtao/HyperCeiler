@@ -1,6 +1,6 @@
 id=hyperceiler_pad8pro_home_os4
-name=HyperCeiler PadOS4 Home Tweaks (DefaultScreen & MemInfo)
-version=v1.1-801030343
-versionCode=101
-author=HyperCeiler Custom Adaptation
-description=Unlocks native Default Home Screen (修改默认屏幕) and Recents Memory Info (最近任务展示内存信息) in HyperOS 4 pure-native MiuiHome 8.01 on Xiaomi Pad 8 Pro via Zygisk Next (Hyos Runtime). Fails closed on incompatible launcher updates.
+name=补全桌面主屏功能
+version=v1.2-801030343
+versionCode=102
+author=HyperCeiler Custom (Pad 8 Pro OS4)
+description=为小米平板 8 Pro 澎湃 OS 4 系统桌面 (8.01.03.343) 解锁「修改默认屏幕（设置主屏）」与「最近任务展示内存信息」(Zygisk Next PLT 安全版)
