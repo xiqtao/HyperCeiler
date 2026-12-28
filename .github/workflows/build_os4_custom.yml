@@ -1,14 +1,16 @@
-name: Build HyperOS 4 Custom APK
+name: Build HyperOS 4 Custom APK & ZN Companion
 
 on:
   push:
     branches: [pad8pro-os4]
+    paths:
+      - '.github/workflows/build_os4_custom.yml'
   workflow_dispatch:
 
 jobs:
   build_os4_apk:
     runs-on: ubuntu-latest
-    name: Build HyperOS 4 Custom Canary APK
+    name: Build HyperOS 4 Custom Canary APK & ZN Module
     permissions:
       contents: read
       packages: read
@@ -60,18 +62,11 @@ jobs:
         with:
           cache-overwrite-existing: true
 
-      - name: Generate Custom Signing Keystore
+      - name: Restore Persistent Dev Signing Keystore
         shell: bash
         run: |
-          keytool -genkeypair -v \
-            -keystore key.jks \
-            -alias hyperceiler_os4 \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass hyperceiler2026 \
-            -keypass hyperceiler2026 \
-            -dname "CN=HyperCeiler OS4 Custom, OU=Pad8Pro, O=Custom, L=Local, ST=Local, C=CN"
+          tr -d '\r\n' < .github/keystore/pad8pro_os4_dev.jks.b64 | base64 -d > key.jks
+          keytool -list -keystore key.jks -storepass hyperceiler2026 -alias hyperceiler_os4 | head -n 5
           cat > signing.properties <<'EOF'
           storePassword=hyperceiler2026
           keyAlias=hyperceiler_os4
@@ -86,6 +81,43 @@ jobs:
           GIT_TOKEN: ${{ github.token }}
         run: |
           ./gradlew assembleCanary
+
+      - name: Build Standalone Zygisk Next (Hyos) Companion Module
+        shell: bash
+        run: |
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          fi
+          echo "Using NDK: $NDK_DIR"
+          BIN_DIR="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CXX=$(find "$BIN_DIR" -maxdepth 1 -name 'aarch64-linux-android35-clang++' | head -n 1)
+          if [ -z "$CXX" ]; then
+            CXX=$(find "$BIN_DIR" -maxdepth 1 -name 'aarch64-linux-android*-clang++' | sort -V | tail -n 1)
+          fi
+          echo "Using CXX: $CXX"
+          rm -rf build_companion
+          mkdir -p build_companion/lib/arm64-v8a
+          "$CXX" -std=c++20 -O2 -fPIC -shared -fvisibility=hidden \
+            -Wall -Wextra -Werror \
+            -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
+            -Iapp/src/main/cpp/nativehook \
+            companion/pad8pro-home-os4/pad8pro_home_os4.cpp \
+            -llog -ldl \
+            -o build_companion/lib/arm64-v8a/libPad8ProHomeOS4.so
+          "$BIN_DIR/llvm-strip" --strip-unneeded build_companion/lib/arm64-v8a/libPad8ProHomeOS4.so
+          "$BIN_DIR/llvm-nm" -D --defined-only build_companion/lib/arm64-v8a/libPad8ProHomeOS4.so | grep zn_module
+          cp companion/pad8pro-home-os4/module/module.prop build_companion/
+          cp companion/pad8pro-home-os4/module/zn_modules.txt build_companion/
+          cp companion/pad8pro-home-os4/module/customize.sh build_companion/
+          sed -i 's/\r$//' build_companion/customize.sh build_companion/module.prop build_companion/zn_modules.txt
+          : > build_companion/skip_mount
+          rm -f HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
+          (cd build_companion && zip -r -9 ../HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip \
+            module.prop zn_modules.txt customize.sh skip_mount lib/)
+          ls -lh HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
+          ZN_SHA256=$(shasum -a 256 HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip | awk '{print $1}')
+          echo "ZN_SHA256=$ZN_SHA256" >> "$GITHUB_ENV"
 
       - name: Locate APK and Record Summary
         shell: bash
@@ -103,7 +135,9 @@ jobs:
             echo "- Merged PRs: ${MERGED_PRS}"
             echo "- Skipped PRs: ${SKIPPED_PRS}"
             echo "- APK: $(basename "$APK_FILE")"
-            echo "- SHA256: \`${APK_SHA256}\`"
+            echo "- APK SHA256: \`${APK_SHA256}\`"
+            echo "- ZN Module: HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip"
+            echo "- ZN SHA256: \`${ZN_SHA256}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK Artifact
@@ -111,4 +145,11 @@ jobs:
         with:
           name: ${{ env.APK_FILE_NAME }}
           path: ${{ env.APK_FILE }}
+          compression-level: 9
+
+      - name: Upload ZN Companion Module Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN
+          path: HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
           compression-level: 9
