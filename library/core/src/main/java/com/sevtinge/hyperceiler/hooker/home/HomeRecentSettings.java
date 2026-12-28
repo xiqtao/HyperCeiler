@@ -23,7 +23,9 @@ import static com.sevtinge.hyperceiler.libhook.utils.api.DeviceHelper.System.isH
 import static com.sevtinge.hyperceiler.libhook.utils.api.DeviceHelper.System.isMoreHyperOSVersion;
 import static com.sevtinge.hyperceiler.sub.SubPickerActivity.ALL_APPS_MODE;
 
+import android.content.Context;
 import android.content.Intent;
+import android.provider.Settings;
 import android.widget.Toast;
 
 import androidx.preference.Preference;
@@ -32,6 +34,7 @@ import androidx.preference.SwitchPreference;
 import com.sevtinge.hyperceiler.core.R;
 import com.sevtinge.hyperceiler.dashboard.DashboardFragment;
 import com.sevtinge.hyperceiler.common.utils.PrefsBridge;
+import com.sevtinge.hyperceiler.common.utils.ShellUtils;
 import com.sevtinge.hyperceiler.libhook.rules.home.recent.HomeRecentsHapticOS4;
 import com.sevtinge.hyperceiler.sub.SubPickerActivity;
 
@@ -118,6 +121,9 @@ public class HomeRecentSettings extends DashboardFragment {
 
         if (isHyperOSVersion(4f)) {
             initClearActionForOS4();
+            if (isPad()) {
+                initMemoryInfoForOS4();
+            }
         } else {
             // Preserve the original switch and dependency behavior on other OS versions.
             mHideCleanIcon.setOnPreferenceChangeListener((preference, o) -> {
@@ -206,5 +212,59 @@ public class HomeRecentSettings extends DashboardFragment {
             }
             return true;
         });
+    }
+
+    private static final String MEM_INFO_PREF_KEY = "prefs_key_home_recent_show_memory_info";
+    private static final String MEM_INFO_SYSTEM_KEY = "miui_recents_show_mem_info";
+
+    private void initMemoryInfoForOS4() {
+        if (mShowMenInfo == null) return;
+        Context appContext = requireContext().getApplicationContext();
+        int sysVal = -1;
+        try {
+            sysVal = Settings.System.getInt(appContext.getContentResolver(), MEM_INFO_SYSTEM_KEY, -1);
+        } catch (Throwable ignored) {
+        }
+        boolean hasPref = false;
+        try {
+            hasPref = PrefsBridge.getSharedPreferences().contains(MEM_INFO_PREF_KEY);
+        } catch (Throwable ignored) {
+        }
+        if (hasPref) {
+            boolean desired = PrefsBridge.getBoolean("home_recent_show_memory_info", false);
+            if (sysVal != (desired ? 1 : 0)) {
+                applyMemoryInfoSystemSetting(appContext, desired);
+            }
+        } else if (sysVal == 0 || sysVal == 1) {
+            mShowMenInfo.setChecked(sysVal == 1);
+        }
+        mShowMenInfo.setOnPreferenceChangeListener((preference, value) -> {
+            boolean enabled = Boolean.TRUE.equals(value);
+            applyMemoryInfoSystemSetting(appContext, enabled);
+            return true;
+        });
+    }
+
+    private static void applyMemoryInfoSystemSetting(Context appContext, boolean enabled) {
+        int target = enabled ? 1 : 0;
+        try {
+            if (Settings.System.getInt(appContext.getContentResolver(), MEM_INFO_SYSTEM_KEY, -1) == target) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Settings.System.putInt(appContext.getContentResolver(), MEM_INFO_SYSTEM_KEY, target);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (Settings.System.getInt(appContext.getContentResolver(), MEM_INFO_SYSTEM_KEY, -1) == target) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        new Thread(() -> ShellUtils.execRootCommand(
+            "settings put system " + MEM_INFO_SYSTEM_KEY + " " + target
+        ), "HCMemInfoSync").start();
     }
 }
