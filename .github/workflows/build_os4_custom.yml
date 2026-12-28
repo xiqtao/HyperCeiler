@@ -1,0 +1,114 @@
+name: Build HyperOS 4 Custom APK
+
+on:
+  push:
+    branches: [pad8pro-os4]
+  workflow_dispatch:
+
+jobs:
+  build_os4_apk:
+    runs-on: macos-latest
+    name: Build HyperOS 4 Custom Canary APK
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout Git Repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: true
+
+      - name: Merge Upstream HyperOS 4 & Pad PRs
+        shell: bash
+        run: |
+          git config user.name "HyperCeiler OS4 Builder"
+          git config user.email "builder@users.noreply.github.com"
+          UPSTREAM="https://github.com/ReChronoRain/HyperCeiler.git"
+          MERGED=""
+          SKIPPED=""
+          for pr in 1923 1927 1929 1933 1954 1957 1958 1959 1960; do
+            echo "=== Fetching PR #$pr ==="
+            git fetch "$UPSTREAM" "refs/pull/$pr/head:pr-$pr"
+            if git merge --no-edit "pr-$pr"; then
+              MERGED="$MERGED #$pr"
+            else
+              echo "Standard merge failed for PR #$pr, trying -X union..."
+              git merge --abort || true
+              if git merge --no-edit -X union "pr-$pr"; then
+                MERGED="$MERGED #$pr(union)"
+              else
+                echo "Skipping PR #$pr due to merge conflict"
+                git merge --abort || true
+                SKIPPED="$SKIPPED #$pr"
+              fi
+            fi
+          done
+          echo "Merged PRs:$MERGED"
+          echo "Skipped PRs:$SKIPPED"
+          echo "MERGED_PRS=$MERGED" >> "$GITHUB_ENV"
+          echo "SKIPPED_PRS=$SKIPPED" >> "$GITHUB_ENV"
+
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-overwrite-existing: true
+
+      - name: Generate Custom Signing Keystore
+        shell: bash
+        run: |
+          keytool -genkeypair -v \
+            -keystore key.jks \
+            -alias hyperceiler_os4 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass hyperceiler2026 \
+            -keypass hyperceiler2026 \
+            -dname "CN=HyperCeiler OS4 Custom, OU=Pad8Pro, O=Custom, L=Local, ST=Local, C=CN"
+          cat > signing.properties <<'EOF'
+          storePassword=hyperceiler2026
+          keyAlias=hyperceiler_os4
+          keyPassword=hyperceiler2026
+          storeFile=../key.jks
+          EOF
+
+      - name: Build with Gradle (Canary)
+        shell: bash
+        env:
+          GIT_ACTOR: ${{ github.actor }}
+          GIT_TOKEN: ${{ github.token }}
+        run: |
+          ./gradlew assembleCanary
+
+      - name: Locate APK and Record Summary
+        shell: bash
+        run: |
+          APK_FILE=$(find app/build/outputs/apk/canary -name '*.apk' | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "No APK found!"
+            exit 1
+          fi
+          APK_SHA256=$(shasum -a 256 "$APK_FILE" | awk '{print $1}')
+          echo "APK_FILE=$APK_FILE" >> "$GITHUB_ENV"
+          echo "APK_FILE_NAME=$(basename "$APK_FILE" .apk)" >> "$GITHUB_ENV"
+          {
+            echo "### Build Success"
+            echo "- Merged PRs: ${MERGED_PRS}"
+            echo "- Skipped PRs: ${SKIPPED_PRS}"
+            echo "- APK: $(basename "$APK_FILE")"
+            echo "- SHA256: \`${APK_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.APK_FILE_NAME }}
+          path: ${{ env.APK_FILE }}
+          compression-level: 9
