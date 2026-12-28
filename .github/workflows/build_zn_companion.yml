@@ -1,0 +1,63 @@
+name: Build ZN Companion Module (Fast NDK)
+
+on:
+  push:
+    branches: [pad8pro-os4]
+    paths:
+      - 'companion/**'
+      - '.github/workflows/build_zn_companion.yml'
+  workflow_dispatch:
+
+jobs:
+  build_zn:
+    runs-on: ubuntu-latest
+    name: Compile Pad8Pro ZN Companion (NDK Only)
+    steps:
+      - name: Checkout Repository (Shallow)
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Build & Package Zygisk Next Module
+        shell: bash
+        run: |
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          fi
+          echo "Using NDK: $NDK_DIR"
+          BIN_DIR="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CXX=$(find "$BIN_DIR" -maxdepth 1 -name 'aarch64-linux-android35-clang++' | head -n 1)
+          if [ -z "$CXX" ]; then
+            CXX=$(find "$BIN_DIR" -maxdepth 1 -name 'aarch64-linux-android*-clang++' | sort -V | tail -n 1)
+          fi
+          echo "Using CXX: $CXX"
+          rm -rf build_companion
+          mkdir -p build_companion/lib/arm64-v8a
+          "$CXX" -std=c++20 -O2 -fPIC -shared -fvisibility=hidden \
+            -Wall -Wextra -Werror \
+            -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
+            -Iapp/src/main/cpp/nativehook \
+            companion/pad8pro-home-os4/pad8pro_home_os4.cpp \
+            -llog -ldl \
+            -o build_companion/lib/arm64-v8a/libPad8ProHomeOS4.so
+          "$BIN_DIR/llvm-strip" --strip-unneeded build_companion/lib/arm64-v8a/libPad8ProHomeOS4.so
+          "$BIN_DIR/llvm-nm" -D --defined-only build_companion/lib/arm64-v8a/libPad8ProHomeOS4.so | grep zn_module
+          cp companion/pad8pro-home-os4/module/module.prop build_companion/
+          cp companion/pad8pro-home-os4/module/zn_modules.txt build_companion/
+          cp companion/pad8pro-home-os4/module/customize.sh build_companion/
+          sed -i 's/\r$//' build_companion/customize.sh build_companion/module.prop build_companion/zn_modules.txt
+          : > build_companion/skip_mount
+          rm -f HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
+          (cd build_companion && zip -r -9 ../HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip \
+            module.prop zn_modules.txt customize.sh skip_mount lib/)
+          ls -lh HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
+          shasum -a 256 HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
+
+      - name: Upload ZN Companion Module Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN
+          path: HyperCeiler-Pad8Pro-OS4-HomeDefaultScreen-ZN.zip
+          compression-level: 9
