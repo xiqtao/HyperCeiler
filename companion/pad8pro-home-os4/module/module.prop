@@ -1,0 +1,6 @@
+id=hyperceiler_pad8pro_home_os4
+name=HyperCeiler PadOS4 Home DefaultScreen Unlock
+version=v1.0-801030343
+versionCode=100
+author=HyperCeiler Custom Adaptation
+description=Unlocks native Default Home Screen (修改默认屏幕) in HyperOS 4 pure-native MiuiHome 8.01 on Xiaomi Pad 8 Pro via Zygisk Next (Hyos Runtime). Fails closed on incompatible launcher updates.
