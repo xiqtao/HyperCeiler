@@ -25,6 +25,7 @@ constexpr std::array<uint8_t, 16> kTargetBuildId = {
     0xfb, 0x2d, 0xd5, 0xed, 0x3b, 0x6d, 0x51, 0x39
 };
 
+// Patch 1: Default Home Screen (修改默认屏幕)
 // _MiuiSettingConfigPageState._settingConfigPreference:
 //   0x0148dc94: 0x14000002  b     +8
 //   0x0148dc98: 0xaa0303e0  mov   x0, x3
@@ -35,33 +36,50 @@ constexpr std::array<uint8_t, 16> kTargetBuildId = {
 //   0x0148dcac: 0xf81f03a0  stur  x0, [x29, #-0x10]
 //   0x0148dcb0: 0xb8413041  ldur  w1, [x2, #0x13]
 //   0x0148dcb4: 0x8b1c8021  add   x1, x1, x28, lsl #32
-constexpr uintptr_t kKnownSeqVa = 0x0148dc94u;
-constexpr size_t kPatchWordIndex = 5;
-constexpr uint32_t kOriginalWord = 0xd27c0020u; // eor x0, x1, #0x10
-constexpr uint32_t kPatchedWord  = 0x910082c0u; // add x0, x22, #0x20 (Dart true)
+constexpr uintptr_t kDefaultScreenSeqVa = 0x0148dc94u;
+constexpr size_t kDefaultScreenPatchIdx = 5;
+constexpr uint32_t kDefaultScreenOrigWord = 0xd27c0020u; // eor x0, x1, #0x10
+constexpr uint32_t kDefaultScreenNewWord  = 0x910082c0u; // add x0, x22, #0x20 (Dart true)
 
-constexpr std::array<uint32_t, 9> kExpectedWords = {
-    0x14000002u,
-    0xaa0303e0u,
-    0xf85e83a2u,
-    0xb84e7001u,
-    0x8b1c8021u,
-    kOriginalWord,
-    0xf81f03a0u,
-    0xb8413041u,
-    0x8b1c8021u,
+constexpr std::array<uint32_t, 9> kDefaultScreenExpected = {
+    0x14000002u, 0xaa0303e0u, 0xf85e83a2u,
+    0xb84e7001u, 0x8b1c8021u, kDefaultScreenOrigWord,
+    0xf81f03a0u, 0xb8413041u, 0x8b1c8021u,
 };
 
-constexpr std::array<uint32_t, 9> kAlreadyPatchedWords = {
-    0x14000002u,
-    0xaa0303e0u,
-    0xf85e83a2u,
-    0xb84e7001u,
-    0x8b1c8021u,
-    kPatchedWord,
-    0xf81f03a0u,
-    0xb8413041u,
-    0x8b1c8021u,
+constexpr std::array<uint32_t, 9> kDefaultScreenPatched = {
+    0x14000002u, 0xaa0303e0u, 0xf85e83a2u,
+    0xb84e7001u, 0x8b1c8021u, kDefaultScreenNewWord,
+    0xf81f03a0u, 0xb8413041u, 0x8b1c8021u,
+};
+
+// Patch 2: Recents Memory Info (最近任务展示内存信息)
+// buildMemoryInfoWidget (FN 0x0149e080):
+//   0x0149e540: 0xb84e7001  ldur  w1, [x0, #0xe7]       ; DeviceConfig.isPad
+//   0x0149e544: 0x8b1c8021  add   x1, x1, x28, lsl #32  ; decompress Dart bool
+//   0x0149e548: 0x362014a1  tbz   w1, #4, #0x149e7dc    ; if (isPad) return SizedBox.shrink() <-- NOP
+//   0x0149e54c: 0xf9403f40  ldr   x0, [x26, #0x78]
+//   0x0149e550: 0xf954e000  ldr   x0, [x0, #0x29c0]
+//   0x0149e554: 0xf9402370  ldr   x16, [x27, #0x40]
+//   0x0149e558: 0x6b10001f  cmp   w0, w16
+//   0x0149e55c: 0x54000061  b.ne  #0x149e568
+//   ...
+//   0x0149e568: 0xb849b001  ldur  w1, [x0, #0x9b]       ; LauncherStateManager.recentsShowMemInfo
+constexpr uintptr_t kMemInfoSeqVa = 0x0149e540u;
+constexpr size_t kMemInfoPatchIdx = 2;
+constexpr uint32_t kMemInfoOrigWord = 0x362014a1u; // tbz w1, #4, #0x149e7dc
+constexpr uint32_t kMemInfoNewWord  = 0xd503201fu; // nop
+
+constexpr std::array<uint32_t, 8> kMemInfoExpected = {
+    0xb84e7001u, 0x8b1c8021u, kMemInfoOrigWord,
+    0xf9403f40u, 0xf954e000u, 0xf9402370u,
+    0x6b10001fu, 0x54000061u,
+};
+
+constexpr std::array<uint32_t, 8> kMemInfoPatched = {
+    0xb84e7001u, 0x8b1c8021u, kMemInfoNewWord,
+    0xf9403f40u, 0xf954e000u, 0xf9402370u,
+    0x6b10001fu, 0x54000061u,
 };
 
 using DlopenFn = void *(*)(const char *, int, const void *);
@@ -144,6 +162,176 @@ int iterate_libapp_cb(struct dl_phdr_info *info, size_t, void *data) {
     return 1;
 }
 
+void write_insn_patch(const char *label, const LibAppInfo &info,
+                      uintptr_t patch_addr, uint32_t expected_word, uint32_t new_word,
+                      const char *mode) {
+    const long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "[%s] Invalid page size: %ld", label, ps);
+        return;
+    }
+    const uintptr_t page = patch_addr & ~(static_cast<uintptr_t>(ps) - 1u);
+
+    if (mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(ps),
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "[%s] mprotect(RWX) failed at %p: errno=%d (%s)",
+                            label, reinterpret_cast<void *>(page), errno, std::strerror(errno));
+        return;
+    }
+
+    const uint32_t current = *reinterpret_cast<const uint32_t *>(patch_addr);
+    bool wrote = false;
+    if (current == expected_word) {
+        *reinterpret_cast<volatile uint32_t *>(patch_addr) = new_word;
+        __builtin___clear_cache(reinterpret_cast<char *>(patch_addr),
+                                reinterpret_cast<char *>(patch_addr + sizeof(uint32_t)));
+        wrote = (*reinterpret_cast<const uint32_t *>(patch_addr) == new_word);
+    }
+
+    const int restore_rc = mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(ps),
+                                    PROT_READ | PROT_EXEC);
+    if (restore_rc != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "[%s] mprotect(RX) restore failed at %p: errno=%d (%s)",
+                            label, reinterpret_cast<void *>(page), errno, std::strerror(errno));
+    }
+
+    if (wrote) {
+        __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                            "[%s] Patched! mode=%s base=%p addr=%p (va=0x%lx) %08x->%08x",
+                            label, mode,
+                            reinterpret_cast<void *>(info.base),
+                            reinterpret_cast<void *>(patch_addr),
+                            static_cast<unsigned long>(patch_addr - info.base),
+                            current, new_word);
+    } else {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "[%s] Patch skipped/verify failed at %p (current=%08x expected=%08x)",
+                            label, reinterpret_cast<void *>(patch_addr), current, expected_word);
+    }
+}
+
+void apply_default_screen_patch(const LibAppInfo &info) {
+    constexpr const char *kLabel = "DefaultScreen";
+    constexpr size_t kSeqBytes = sizeof(kDefaultScreenExpected);
+    if (info.rx_end - info.rx_begin < kSeqBytes) return;
+
+    uintptr_t patch_addr = 0;
+    const char *mode = nullptr;
+
+    if (info.build_id_match) {
+        const uintptr_t cand = info.base + kDefaultScreenSeqVa;
+        if (cand >= info.rx_begin && cand <= info.rx_end - kSeqBytes) {
+            if (std::memcmp(reinterpret_cast<const void *>(cand), kDefaultScreenExpected.data(), kSeqBytes) == 0) {
+                patch_addr = cand + kDefaultScreenPatchIdx * sizeof(uint32_t);
+                mode = "fast-buildid";
+            } else if (std::memcmp(reinterpret_cast<const void *>(cand), kDefaultScreenPatched.data(), kSeqBytes) == 0) {
+                __android_log_print(ANDROID_LOG_INFO, kLogTag, "[%s] Already patched (fast-buildid)", kLabel);
+                return;
+            }
+        }
+    }
+
+    if (patch_addr == 0) {
+        size_t matches = 0;
+        size_t already_matches = 0;
+        uintptr_t matched_seq = 0;
+        const uintptr_t start = (info.rx_begin + 3u) & ~uintptr_t(3u);
+        const uintptr_t limit = info.rx_end - kSeqBytes;
+        for (uintptr_t p = start; p <= limit; p += 4) {
+            if (std::memcmp(reinterpret_cast<const void *>(p), kDefaultScreenExpected.data(), kSeqBytes) == 0) {
+                ++matches;
+                matched_seq = p;
+                if (matches > 1) break;
+            } else if (std::memcmp(reinterpret_cast<const void *>(p), kDefaultScreenPatched.data(), kSeqBytes) == 0) {
+                ++already_matches;
+            }
+        }
+        if (matches == 1) {
+            patch_addr = matched_seq + kDefaultScreenPatchIdx * sizeof(uint32_t);
+            mode = info.build_id_match ? "sig-fallback-same-id" : "sig-fallback-ota";
+        } else if (matches == 0 && already_matches == 1) {
+            __android_log_print(ANDROID_LOG_INFO, kLogTag, "[%s] Already patched (sig-fallback)", kLabel);
+            return;
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                                "[%s] Fail-closed: build_id_match=%d matches=%zu already=%zu base=%p",
+                                kLabel, info.build_id_match ? 1 : 0, matches, already_matches,
+                                reinterpret_cast<void *>(info.base));
+            return;
+        }
+    }
+
+    write_insn_patch(kLabel, info, patch_addr, kDefaultScreenOrigWord, kDefaultScreenNewWord, mode);
+}
+
+void apply_mem_info_patch(const LibAppInfo &info) {
+    constexpr const char *kLabel = "RecentsMemInfo";
+    constexpr size_t kSeqBytes = sizeof(kMemInfoExpected);
+    if (info.rx_end - info.rx_begin < 13u * sizeof(uint32_t)) return;
+
+    uintptr_t patch_addr = 0;
+    uint32_t orig_word = kMemInfoOrigWord;
+    const char *mode = nullptr;
+
+    if (info.build_id_match) {
+        const uintptr_t cand = info.base + kMemInfoSeqVa;
+        if (cand >= info.rx_begin && cand <= info.rx_end - kSeqBytes) {
+            if (std::memcmp(reinterpret_cast<const void *>(cand), kMemInfoExpected.data(), kSeqBytes) == 0) {
+                patch_addr = cand + kMemInfoPatchIdx * sizeof(uint32_t);
+                mode = "fast-buildid";
+            } else if (std::memcmp(reinterpret_cast<const void *>(cand), kMemInfoPatched.data(), kSeqBytes) == 0) {
+                __android_log_print(ANDROID_LOG_INFO, kLogTag, "[%s] Already patched (fast-buildid)", kLabel);
+                return;
+            }
+        }
+    }
+
+    if (patch_addr == 0) {
+        // Scan for:
+        //   w[0] == 0xb84e7001 (ldur w1, [x0, #0xe7] ; isPad)
+        //   w[1] == 0x8b1c8021 (add x1, x1, x28, lsl #32)
+        //   (w[2] & 0xfff8001f) == 0x36200001 (tbz w1, #4, <imm14>)
+        //   any of w[8..12] == 0xb849b001 (ldur w1, [x0, #0x9b] ; recentsShowMemInfo)
+        size_t matches = 0;
+        uintptr_t matched_seq = 0;
+        uint32_t matched_orig = 0;
+        const uintptr_t start = (info.rx_begin + 3u) & ~uintptr_t(3u);
+        const uintptr_t limit = info.rx_end - 13u * sizeof(uint32_t);
+        for (uintptr_t p = start; p <= limit; p += 4) {
+            const auto *w = reinterpret_cast<const uint32_t *>(p);
+            if (w[0] != 0xb84e7001u || w[1] != 0x8b1c8021u) continue;
+            if ((w[2] & 0xfff8001fu) != 0x36200001u) continue;
+            bool reads_mem_info = false;
+            for (size_t k = 8; k <= 12; ++k) {
+                if (w[k] == 0xb849b001u) {
+                    reads_mem_info = true;
+                    break;
+                }
+            }
+            if (!reads_mem_info) continue;
+            ++matches;
+            matched_seq = p;
+            matched_orig = w[2];
+            if (matches > 1) break;
+        }
+        if (matches == 1) {
+            patch_addr = matched_seq + kMemInfoPatchIdx * sizeof(uint32_t);
+            orig_word = matched_orig;
+            mode = info.build_id_match ? "sig-fallback-same-id" : "sig-fallback-ota";
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                                "[%s] Fail-closed: build_id_match=%d matches=%zu base=%p",
+                                kLabel, info.build_id_match ? 1 : 0, matches,
+                                reinterpret_cast<void *>(info.base));
+            return;
+        }
+    }
+
+    write_insn_patch(kLabel, info, patch_addr, orig_word, kMemInfoNewWord, mode);
+}
+
 void try_patch_libapp() {
     bool expected = false;
     if (!g_patch_attempted.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
@@ -152,8 +340,7 @@ void try_patch_libapp() {
 
     LibAppInfo info{};
     dl_iterate_phdr(iterate_libapp_cb, &info);
-    if (!info.found || info.rx_begin == 0 || info.rx_end <= info.rx_begin ||
-        info.rx_end - info.rx_begin < sizeof(kExpectedWords)) {
+    if (!info.found || info.rx_begin == 0 || info.rx_end <= info.rx_begin) {
         __android_log_print(ANDROID_LOG_WARN, kLogTag,
                             "libapp.so not found or invalid RX segment (found=%d rx=[%p,%p))",
                             info.found ? 1 : 0,
@@ -162,102 +349,8 @@ void try_patch_libapp() {
         return;
     }
 
-    constexpr size_t kSeqBytes = sizeof(kExpectedWords);
-    uintptr_t patch_addr = 0;
-    const char *mode = nullptr;
-
-    // 1. Fast path: exact build-id + known VA
-    if (info.build_id_match) {
-        const uintptr_t cand = info.base + kKnownSeqVa;
-        if (cand >= info.rx_begin && cand <= info.rx_end - kSeqBytes) {
-            if (std::memcmp(reinterpret_cast<const void *>(cand), kExpectedWords.data(), kSeqBytes) == 0) {
-                patch_addr = cand + kPatchWordIndex * sizeof(uint32_t);
-                mode = "fast-buildid";
-            } else if (std::memcmp(reinterpret_cast<const void *>(cand), kAlreadyPatchedWords.data(), kSeqBytes) == 0) {
-                __android_log_print(ANDROID_LOG_INFO, kLogTag,
-                                    "Already patched at %p (fast-buildid)",
-                                    reinterpret_cast<void *>(cand + kPatchWordIndex * sizeof(uint32_t)));
-                return;
-            }
-        }
-    }
-
-    // 2. OTA fallback path: scan RX segment for unique 9-word zero-relocation sequence
-    if (patch_addr == 0) {
-        size_t matches = 0;
-        size_t already_matches = 0;
-        uintptr_t matched_seq = 0;
-        const uintptr_t start = (info.rx_begin + 3u) & ~uintptr_t(3u);
-        const uintptr_t limit = info.rx_end - kSeqBytes;
-        for (uintptr_t p = start; p <= limit; p += 4) {
-            if (std::memcmp(reinterpret_cast<const void *>(p), kExpectedWords.data(), kSeqBytes) == 0) {
-                ++matches;
-                matched_seq = p;
-                if (matches > 1) break;
-            } else if (std::memcmp(reinterpret_cast<const void *>(p), kAlreadyPatchedWords.data(), kSeqBytes) == 0) {
-                ++already_matches;
-            }
-        }
-        if (matches == 1) {
-            patch_addr = matched_seq + kPatchWordIndex * sizeof(uint32_t);
-            mode = info.build_id_match ? "sig-fallback-same-id" : "sig-fallback-ota";
-        } else if (matches == 0 && already_matches == 1) {
-            __android_log_print(ANDROID_LOG_INFO, kLogTag, "Already patched (sig-fallback)");
-            return;
-        } else {
-            __android_log_print(ANDROID_LOG_WARN, kLogTag,
-                                "Fail-closed: build_id_match=%d matches=%zu already=%zu base=%p",
-                                info.build_id_match ? 1 : 0, matches, already_matches,
-                                reinterpret_cast<void *>(info.base));
-            return;
-        }
-    }
-
-    const long ps = sysconf(_SC_PAGESIZE);
-    if (ps <= 0) {
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Invalid page size: %ld", ps);
-        return;
-    }
-    const uintptr_t page = patch_addr & ~(static_cast<uintptr_t>(ps) - 1u);
-
-    if (mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(ps),
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
-                            "mprotect(RWX) failed at %p: errno=%d (%s)",
-                            reinterpret_cast<void *>(page), errno, std::strerror(errno));
-        return;
-    }
-
-    const uint32_t current = *reinterpret_cast<const uint32_t *>(patch_addr);
-    bool wrote = false;
-    if (current == kOriginalWord) {
-        *reinterpret_cast<volatile uint32_t *>(patch_addr) = kPatchedWord;
-        __builtin___clear_cache(reinterpret_cast<char *>(patch_addr),
-                                reinterpret_cast<char *>(patch_addr + sizeof(uint32_t)));
-        wrote = (*reinterpret_cast<const uint32_t *>(patch_addr) == kPatchedWord);
-    }
-
-    const int restore_rc = mprotect(reinterpret_cast<void *>(page), static_cast<size_t>(ps),
-                                    PROT_READ | PROT_EXEC);
-    if (restore_rc != 0) {
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
-                            "mprotect(RX) restore failed at %p: errno=%d (%s)",
-                            reinterpret_cast<void *>(page), errno, std::strerror(errno));
-    }
-
-    if (wrote) {
-        __android_log_print(ANDROID_LOG_INFO, kLogTag,
-                            "Patched DefaultScreen isPad check! mode=%s base=%p addr=%p (va=0x%lx) %08x->%08x",
-                            mode,
-                            reinterpret_cast<void *>(info.base),
-                            reinterpret_cast<void *>(patch_addr),
-                            static_cast<unsigned long>(patch_addr - info.base),
-                            current, kPatchedWord);
-    } else {
-        __android_log_print(ANDROID_LOG_WARN, kLogTag,
-                            "Patch skipped/verify failed at %p (current=%08x expected=%08x)",
-                            reinterpret_cast<void *>(patch_addr), current, kOriginalWord);
-    }
+    apply_default_screen_patch(info);
+    apply_mem_info_patch(info);
 }
 
 void *hooked_dlopen(const char *name, int flags, const void *caller) {
